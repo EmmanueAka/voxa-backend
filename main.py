@@ -1,3 +1,4 @@
+from pydoc import html
 
 from dotenv import load_dotenv
 from livekit.api import AccessToken, VideoGrants
@@ -463,6 +464,34 @@ def send_sms_otp(phone_number: str, code: str) -> None:
     if response.status_code != 200:
         print(f"[TERMII ERROR] {response.status_code}: {response.text}")
         raise HTTPException(status_code=502, detail="Failed to send OTP")
+
+
+# Add this route to your existing FastAPI app:
+@app.get("/join/{slug}", response_class=HTMLResponse)
+async def join_room_redirect(slug: str):
+    safe_slug = html.escape(slug)
+    deep_link = f"prayroom://join/{safe_slug}"
+    return f"""
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>Opening Voxa...</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta http-equiv="refresh" content="0;url={deep_link}" />
+        <script>
+          window.location.href = "{deep_link}";
+        </script>
+      </head>
+      <body style="font-family: sans-serif; text-align: center; padding-top: 60px; background: #070c14; color: white;">
+        <h2>Opening Voxa Prayer Room...</h2>
+        <p style="color: #bdc7de;">If the app doesn't open automatically, tap below:</p>
+        <a href="{deep_link}" style="display: inline-block; margin-top: 16px; padding: 14px 28px; background: #f46b5b; color: white; text-decoration: none; border-radius: 999px; font-weight: bold;">
+          Drop Into Room
+        </a>
+      </body>
+    </html>
+    """
 
 
 # --- Legal & Meta Compliance Pages ---
