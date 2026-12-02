@@ -36,15 +36,6 @@ META_WEBHOOK_VERIFY_TOKEN = os.getenv(
     "META_WEBHOOK_VERIFY_TOKEN", "voxa_meta_verify_2026"
 )
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./voxa_auth.db")
-if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
-
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
 
 def is_expired(expires_at: datetime) -> bool:
     if expires_at.tzinfo is None:

@@ -2,11 +2,17 @@ from datetime import datetime, timezone
 from typing import Optional
 from sqlmodel import Field, Session, SQLModel, create_engine
 from sqlalchemy import text
+import os
 
 
-DATABASE_URL = "sqlite:///./voxa_auth.db"
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./voxa_auth.db")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(DATABASE_URL, connect_args=connect_args)
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 class OtpSession(SQLModel, table=True):
     phone_number: str = Field(primary_key=True)
