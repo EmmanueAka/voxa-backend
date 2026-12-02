@@ -459,6 +459,7 @@ def send_sms_otp(phone_number: str, code: str) -> None:
         json=payload,
         timeout=15.0,
     )
+    print(f"[TERMII RESPONSE] {response.status_code} | {response.text}")
     if response.status_code != 200:
         print(f"[TERMII ERROR] {response.status_code}: {response.text}")
         raise HTTPException(status_code=502, detail="Failed to send OTP")
