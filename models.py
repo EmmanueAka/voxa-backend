@@ -1,8 +1,13 @@
 from datetime import datetime, timezone
+from http.client import HTTPException
 from typing import Optional
+
+import httpx
 from sqlmodel import Field, Session, SQLModel, create_engine
 from sqlalchemy import text
 import os
+
+
 
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./voxa_auth.db")
@@ -64,3 +69,4 @@ def init_db():
 def get_session():
     with Session(engine) as session:
         yield session
+

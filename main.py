@@ -13,6 +13,7 @@ import string
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from urllib.parse import quote
+import httpx
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,9 @@ from sqlmodel import Session, select
 from models import OtpSession, PrayerRoom, User, get_session, init_db, utc_now
 
 app = FastAPI(title="Voxa Auth & Sanctuary API")
+
+TERMII_API_KEY = os.getenv('TERMII_API_KEY')
+TERMII_SENDER_ID = os.getenv('TERMII_SENDER_ID')
 
 app.add_middleware(
     CORSMiddleware,
@@ -133,6 +137,8 @@ def request_otp(body: RequestOtpBody, db: Session = Depends(get_session)):
         }
 
     print(f"[DEV SMS] Sending OTP {six_digit_code} to {phone}")
+
+    send_sms_otp(phone, six_digit_code)
     return {
         "phone_number": phone,
         "channel": "sms",
@@ -432,6 +438,30 @@ def generate_livekit_token(room_id: str, body: AudioTokenBody):
         "token": token.to_jwt(),
         "url": livekit_url,
     }
+
+def send_sms_otp(phone_number: str, code: str) -> None:
+    if not TERMII_API_KEY:
+        print(f"[DEV SMS - NO KEY ] OTP {code} -> {phone_number}")
+        return
+
+    clean_to = phone_number.lstrip("+")
+    payload = {
+        "to": clean_to,
+        "from": TERMII_SENDER_ID,
+        "sms": f"Your Voxa verification code is {code}. It expires in 10 minutes",
+        "type": "plain",
+        "channel": "dnd",
+        "api_key": TERMII_API_KEY,
+    }
+
+    response = httpx.post(
+        "https://termii.com",
+        json=payload,
+        timeout=15.0,
+    )
+    if response.status_code != 200:
+        print(f"[TERMII ERROR] {response.status_code}: {response.text}")
+        raise HTTPException(status_code=502, detail="Failed to send OTP")
 
 
 # --- Legal & Meta Compliance Pages ---
