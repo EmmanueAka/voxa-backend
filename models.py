@@ -1,0 +1,60 @@
+from datetime import datetime, timezone
+from typing import Optional
+from sqlmodel import Field, Session, SQLModel, create_engine
+from sqlalchemy import text
+
+
+DATABASE_URL = "sqlite:///./voxa_auth.db"
+engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+
+
+class OtpSession(SQLModel, table=True):
+    phone_number: str = Field(primary_key=True)
+    code: str
+    channel: str
+    expires_at: datetime
+    verified: bool = False
+
+
+class User(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    phone_number: str = Field(unique=True, index=True)
+    auth_token: Optional[str] = None
+    display_name: Optional[str] = None
+    low_bandwidth: bool = Field(default=True)
+    joined_circles: str = Field(default="[]")
+
+
+class PrayerRoom(SQLModel, table=True):
+    id: str = Field(primary_key=True)
+    title: str
+    host_name: str
+    host_phone: str
+    topic: str = "Prayer & Devotion"
+    circle: str = "Morning Prayer Circle"
+    status: str = "live"
+    listeners: int = 1
+    host_moderation: bool = True
+    low_bandwidth: bool = True
+    schedule_label: Optional[str] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+def init_db():
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for statement in [
+            "ALTER TABLE user ADD COLUMN low_bandwidth BOOLEAN DEFAULT 1",
+            "ALTER TABLE user ADD COLUMN joined_circles TEXT DEFAULT '[]'",
+            "ALTER TABLE prayerroom ADD COLUMN low_bandwidth BOOLEAN DEFAULT 1",
+            "ALTER TABLE prayerroom ADD COLUMN schedule_label TEXT",
+        ]:
+            try:
+                conn.execute(text(statement))
+            except Exception:
+                pass
+
+
+def get_session():
+    with Session(engine) as session:
+        yield session
