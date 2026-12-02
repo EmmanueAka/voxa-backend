@@ -126,7 +126,7 @@ def request_otp(body: RequestOtpBody, db: Session = Depends(get_session)):
     if body.channel == "whatsapp":
         wa_code = f"VOXA-{six_digit_code}"
         text = f"Verify my Voxa number: {wa_code}"
-        wa_url = f"https://wa.me{VOXA_WHATSAPP_NUMBER}?text={quote(text)}"
+        wa_url = f"https://wa.me/{VOXA_WHATSAPP_NUMBER}?text={quote(text)}"
         print(f"[DEV WHATSAPP] {phone} -> {wa_code} | URL: {wa_url}")
         return {
             "phone_number": phone,
