@@ -1,8 +1,6 @@
 from datetime import datetime, timezone
-from http.client import HTTPException
 from typing import Optional
 
-import httpx
 from sqlmodel import Field, Session, SQLModel, create_engine
 from sqlalchemy import text
 import os
@@ -35,6 +33,14 @@ class User(SQLModel, table=True):
     low_bandwidth: bool = Field(default=True)
     joined_circles: str = Field(default="[]")
 
+class ActivityLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    room_id: str = Field(index=True)
+    room_title: str
+    actor_phone: str = Field(index=True)
+    actor_name: str
+    action: str
+    created_at: datetime = Field(default_factory=utc_now)
 
 class PrayerRoom(SQLModel, table=True):
     id: str = Field(primary_key=True)
