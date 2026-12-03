@@ -421,6 +421,33 @@ def join_room(room_id: str, body: Optional[JoinRoomBody] = None, db: Session = D
     db.commit()
     return {"id": room.id, "listeners": room.listeners}
 
+@app.get("/rooms/history")
+def get_room_history(
+        phone: Optional[str] = None,
+        circle: Optional[str] = None,
+        limit: int = 30,
+        db: Session = Depends(get_session),
+):
+    query = select(PrayerRoom).where(PrayerRoom.status == "ended")
+    if circle:
+        query = query.where(PrayerRoom.circle == circle)
+    if phone:
+        query = query.where(PrayerRoom.host_phone == phone.strip())
+    rooms = db.exec(query.order_by(PrayerRoom.created_at.desc()).limit(limit)).all()
+    return [
+        {
+            "id": r.id,
+            "title": r.title,
+            "host": r.host_name,
+            "hostPhone": r.host_phone,
+            "topic": r.topic,
+            "circle": r.circle,
+            "status": r.status,
+            "listeners": r.listeners,
+            "createdAt": r.created_at.isoformat(),
+        }
+        for r in rooms
+    ]
 
 @app.get("/rooms/{room_id}")
 def get_room_status(room_id: str, db: Session = Depends(get_session)):
@@ -497,33 +524,6 @@ def send_sms_otp(phone_number: str, code: str) -> None:
         print(f"[TERMII ERROR] {response.status_code}: {response.text}")
         raise HTTPException(status_code=502, detail="Failed to send OTP")
 
-@app.get("/rooms/history")
-def get_room_history(
-        phone: Optional[str] = None,
-        circle: Optional[str] = None,
-        limit: int = 30,
-        db: Session = Depends(get_session),
-):
-    query = select(PrayerRoom).where(PrayerRoom.status == "ended")
-    if circle:
-        query = query.where(PrayerRoom.circle == circle)
-    if phone:
-        query = query.where(PrayerRoom.host_phone == phone.strip())
-    rooms = db.exec(query.order_by(PrayerRoom.created_at.desc()).limit(limit)).all()
-    return [
-        {
-            "id": r.id,
-            "title": r.title,
-            "host": r.host_name,
-            "hostPhone": r.host_phone,
-            "topic": r.topic,
-            "circle": r.circle,
-            "status": r.status,
-            "listeners": r.listeners,
-            "createdAt": r.created_at.isoformat(),
-        }
-        for r in rooms
-    ]
 
 @app.get("/activity/{phone_number}")
 def get_user_activity(phone_number: str, db: Session = Depends(get_session)):
