@@ -1,7 +1,7 @@
 from pydoc import html
 
 from dotenv import load_dotenv
-from livekit.api import AccessToken, VideoGrants
+from livekit.api import AccessToken, VideoGrants, LiveKitAPI, ParticipantPermission, UpdateParticipantRequest
 
 load_dotenv()
 
@@ -73,6 +73,9 @@ class RestoreSessionBody(BaseModel):
     phone_number: str
     auth_token: str
 
+class GrantStageBody(BaseModel):
+    participant_identity: str
+    can_publish: bool = True
 
 class UpdateProfileBody(BaseModel):
     phone_number: str
@@ -421,6 +424,34 @@ def join_room(room_id: str, body: Optional[JoinRoomBody] = None, db: Session = D
         )
     db.commit()
     return {"id": room.id, "listeners": room.listeners}
+
+@app.post("/rooms/{room_id}/grant-stage")
+async def grant_stage_permission(room_id: str, body: GrantStageBody):
+    api_key = os.getenv("LIVEKIT_API_KEY")
+    api_secret = os.getenv("LIVEKIT_API_SECRET")
+    livekit_url = os.getenv("LIVEKIT_URL")
+
+    if not api_key or not api_secret or not livekit_url:
+        raise HTTPException(status_code=500, detail="LiveKit server credentials missing")
+
+    lkapi = LiveKitAPI(url=livekit_url, api_key=api_key, api_secret=api_secret)
+    try:
+        await lkapi.room.update_participant(
+            UpdateParticipantRequest(
+                room=room_id,
+                identity=body.participant_identity,
+                permission=ParticipantPermission(
+                    can_publish=body.can_publish,
+                    can_subscribe=True,
+                    can_publish_data=True,
+                ),
+            )
+        )
+        return {"status": "granted", "identity": body.participant_identity}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to update stage permission: {e}")
+    finally:
+        await lkapi.aclose()
 
 @app.get("/rooms/history")
 def get_room_history(
