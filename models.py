@@ -10,10 +10,13 @@ import os
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./voxa_auth.db")
 if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
 
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+is_sqlite = DATABASE_URL.startswith("sqlite")
+connect_args = {"check_same_thread": False} if is_sqlite else {}
+
+engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True,)
+
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -63,10 +66,11 @@ def init_db():
     SQLModel.metadata.create_all(engine)
     with engine.begin() as conn:
         for statement in [
-            "ALTER TABLE user ADD COLUMN low_bandwidth BOOLEAN DEFAULT 1",
-            "ALTER TABLE user ADD COLUMN joined_circles TEXT DEFAULT '[]'",
-            "ALTER TABLE prayerroom ADD COLUMN low_bandwidth BOOLEAN DEFAULT 1",
+            f'ALTER TABLE "user" ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}',
+            'ALTER TABLE "user" ADD COLUMN joined_circles TEXT DEFAULT \'[]\'',
+            f"ALTER TABLE prayerroom ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}",
             "ALTER TABLE prayerroom ADD COLUMN schedule_label TEXT",
+            "ALTER TABLE prayerroom ADD COLUMN ended_at TIMESTAMP",
         ]:
             try:
                 conn.execute(text(statement))

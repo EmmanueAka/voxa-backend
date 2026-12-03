@@ -363,7 +363,16 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
         low_bandwidth=body.low_bandwidth,
         schedule_label=body.schedule_label,
     )
-    db.add(room)
+    db.add(
+        ActivityLog(
+            room_id=room.id,
+            room_title=room.title,
+            circle=room.circle,
+            actor_phone=body.host_phone.strip(),
+            actor_name=body.host_name.strip(),
+            action="created_room",
+        )
+    )
     db.commit()
     db.refresh(room)
 
@@ -379,13 +388,29 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
     }
 
 
+class JoinRoomBody(BaseModel):
+    participant_phone: Optional[str] = None
+    participant_name: Optional[str] = None
+
 @app.post("/rooms/{room_id}/join")
-def join_room(room_id: str, db: Session = Depends(get_session)):
+def join_room(room_id: str, body: Optional[JoinRoomBody], db: Session = Depends(get_session)):
     room = db.get(PrayerRoom, room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
     room.listeners += 1
     db.add(room)
+
+    if body and body.participant_phone:
+        db.add(
+            ActivityLog(
+                room_id=room.id,
+                room_title=room.title,
+                circle=room.circle,
+                actor_phone=room.host_phone,
+                actor_name=room.host_name,
+                action="ended_room",
+            )
+        )
     db.commit()
     return {"id": room.id, "listeners": room.listeners}
 
