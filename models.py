@@ -64,18 +64,20 @@ class PrayerRoom(SQLModel, table=True):
 
 def init_db():
     SQLModel.metadata.create_all(engine)
-    with engine.begin() as conn:
-        for statement in [
-            f'ALTER TABLE "user" ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}',
-            'ALTER TABLE "user" ADD COLUMN joined_circles TEXT DEFAULT \'[]\'',
-            f"ALTER TABLE prayerroom ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}",
-            "ALTER TABLE prayerroom ADD COLUMN schedule_label TEXT",
-            "ALTER TABLE prayerroom ADD COLUMN ended_at TIMESTAMP",
-        ]:
-            try:
+    bool_true = "1" if DATABASE_URL.startswith("sqlite") else "TRUE"
+    statements = [
+        f'ALTER TABLE "user" ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}',
+        'ALTER TABLE "user" ADD COLUMN joined_circles TEXT DEFAULT \'[]\'',
+        f"ALTER TABLE prayerroom ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}",
+        "ALTER TABLE prayerroom ADD COLUMN schedule_label TEXT",
+        "ALTER TABLE prayerroom ADD COLUMN ended_at TIMESTAMP",
+    ]
+    for statement in statements:
+        try:
+            with engine.begin() as conn:
                 conn.execute(text(statement))
-            except Exception:
-                pass
+        except Exception:
+            pass
 
 
 def get_session():
