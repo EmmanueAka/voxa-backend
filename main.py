@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 from sqlmodel import Session, select, SQLModel, Field
 
-from models import OtpSession, PrayerRoom, User, get_session, init_db, utc_now
+from models import ActivityLog, OtpSession, PrayerRoom, User, get_session, init_db, utc_now
 
 app = FastAPI(title="Voxa Auth & Sanctuary API")
 

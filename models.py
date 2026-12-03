@@ -37,6 +37,7 @@ class ActivityLog(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     room_id: str = Field(index=True)
     room_title: str
+    circle: str = Field(default="Morning Prayer Circle")
     actor_phone: str = Field(index=True)
     actor_name: str
     action: str
@@ -51,6 +52,7 @@ class PrayerRoom(SQLModel, table=True):
     circle: str = "Morning Prayer Circle"
     status: str = "live"
     listeners: int = 1
+    ended_at: Optional[datetime] = None
     host_moderation: bool = True
     low_bandwidth: bool = True
     schedule_label: Optional[str] = None
