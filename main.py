@@ -380,6 +380,7 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
             action="created_room",
         )
     )
+    db.add(room)
     db.commit()
     db.refresh(room)
 
