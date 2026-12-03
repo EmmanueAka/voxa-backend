@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
-from sqlmodel import Session, select
+from sqlmodel import Session, select, SQLModel
 
 from models import OtpSession, PrayerRoom, User, get_session, init_db, utc_now
 
@@ -92,6 +92,14 @@ class CreateRoomBody(BaseModel):
     status: str = "live"
     schedule_label: Optional[str] = None
 
+class ActivityLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    room_id: str = Field(index=True)
+    room_title: str
+    actor_phone: str = Field(index=True)
+    actor_name: str
+    action: str
+    created_at: datetime = Field(default_factory=utc_now)
 
 # --- Health Check ---
 @app.get("/")
@@ -465,8 +473,47 @@ def send_sms_otp(phone_number: str, code: str) -> None:
         print(f"[TERMII ERROR] {response.status_code}: {response.text}")
         raise HTTPException(status_code=502, detail="Failed to send OTP")
 
+@app.get("/rooms/history")
+def get_room_history(
+        phone: Optional[str] = None,
+        circle: Optional[str] = None,
+        limit: int = 30,
+        db: Session = Depends(get_session),
+):
+    query = select(PrayerRoom).where(PrayerRoom.status == "ended")
+    if circle:
+        query = query.where(PrayerRoom.circle == circle)
+    if phone:
+        query = query.where(PrayerRoom.host_phone == phone.strip())
+    rooms = db.exec(query.order_by(PrayerRoom.created_at.desc()).limit(limit)).all()
+    return [
+        {
+            "id": r.id,
+            "title": r.title,
+            "host": r.host_name,
+            "hostPhone": r.host_phone,
+            "topic": r.topic,
+            "circle": r.circle,
+            "status": r.status,
+            "listeners": r.listeners,
+            "createdAt": r.created_at.isoformat(),
+        }
+        for r in rooms
+    ]
 
-# Add this route to your existing FastAPI app:
+@app.get("/activity/{phone_number}")
+def get_user_activity(phone_number: str, db: Session = Depends(get_session)):
+    clean_phone = phone_number.strip().replace(" ", "")
+    logs = db.exec(
+        select(ActivityLog)
+        .where(ActivityLog.actor_phone == clean_phone)
+        .order_by(ActivityLog.created_at.desc())
+        .limit(50)
+    ).all()
+    return logs
+
+
+
 @app.get("/join/{slug}", response_class=HTMLResponse)
 async def join_room_redirect(slug: str):
     safe_slug = html.escape(slug)
