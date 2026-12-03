@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
-from sqlmodel import Session, select, SQLModel
+from sqlmodel import Session, select, SQLModel, Field
 
 from models import OtpSession, PrayerRoom, User, get_session, init_db, utc_now
 
