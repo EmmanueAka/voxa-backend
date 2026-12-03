@@ -175,7 +175,14 @@ def verify_otp(body: VerifyOtpBody, db: Session = Depends(get_session)):
     db.add(user)
     db.commit()
 
-    return {"verified": True, "auth_token": token}
+    return {
+        "verified": True,
+        "auth_token": token,
+        "display_name": user.display_name,
+        "low_bandwidth": user.low_bandwidth,
+        "joined_circles": json.loads(user.joined_circles or "[]"),
+    }
+
 # --- Step 2B: Meta WhatsApp Webhook Handshake & Incoming Verification ---
 @app.get("/webhook/whatsapp")
 def verify_meta_webhook(
@@ -393,7 +400,7 @@ class JoinRoomBody(BaseModel):
     participant_name: Optional[str] = None
 
 @app.post("/rooms/{room_id}/join")
-def join_room(room_id: str, body: Optional[JoinRoomBody], db: Session = Depends(get_session)):
+def join_room(room_id: str, body: Optional[JoinRoomBody] = None, db: Session = Depends(get_session)):
     room = db.get(PrayerRoom, room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
@@ -406,9 +413,9 @@ def join_room(room_id: str, body: Optional[JoinRoomBody], db: Session = Depends(
                 room_id=room.id,
                 room_title=room.title,
                 circle=room.circle,
-                actor_phone=room.host_phone,
-                actor_name=room.host_name,
-                action="ended_room",
+                actor_phone=body.participant_phone.strip(),
+                actor_name=(body.participant_name or "Member").strip(),
+                action="joined_room",
             )
         )
     db.commit()
