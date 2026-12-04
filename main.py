@@ -96,6 +96,14 @@ class CreateRoomBody(BaseModel):
     schedule_label: Optional[str] = None
 
 
+class PushTokenBody(BaseModel):
+    phone_number: str
+    expo_push_token: str
+
+class JoinRequestBody(BaseModel):
+    requester_phone: str
+    requester_name: str
+
 # --- Health Check ---
 @app.get("/")
 def health_check():
@@ -363,6 +371,8 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
     slug = slug or "prayer-room"
     room_id = f"{slug}-{secrets.token_hex(3)}"
 
+    room_status = "scheduled" if body.status == "scheduled" else "live"
+
     room = PrayerRoom(
         id=room_id,
         title=body.title.strip(),
@@ -370,8 +380,8 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
         host_phone=body.host_phone.strip(),
         topic=f"{body.topic} • {'Moderated Stage' if body.host_moderation else 'Open Mic'}",
         circle=body.circle,
-        status="live",
-        listeners=1,
+        status=room_status,
+        listeners=1 if room_status == "live" else 0,
         host_moderation=body.host_moderation,
         low_bandwidth=body.low_bandwidth,
         schedule_label=body.schedule_label,
@@ -390,15 +400,53 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
     db.commit()
     db.refresh(room)
 
+    all_users = db.exec(select(User)).all()
+    target_tokens = [
+        u.expo_push_token
+        for u in all_users
+        if u.expo_push_token
+        and u.phone_number != body.host_phone.strip()
+           and (
+            body.circle in json.loads(u._circles or "[]")
+            or len(json.loads(u.joined_circles or "[]")) == 0
+           )
+    ]
+
+    send_expo_push(
+        target_tokens,
+        title=(
+            f"📅 Scheduled: {room.title}"
+            if room_status == "scheduled"
+            else f"🎙️ Live Now: {room.title}"
+        ),
+        body=(
+            f"{room.host_name} scheduled a prayer watch ({room.schedule_label or 'Upcoming'})."
+            if room_status == "scheduled"
+            else f"{room.host_name} started a live room in {room.circle}."
+        ),
+
+        data={
+            "type": "ROOM_CREATED",
+            "roomId": room.id,
+            "title": room.title,
+            "host": room.host_name,
+            "hostPhone": room.host_phone,
+            "circle": room.circle,
+            "status": room.status,
+        }
+    )
+
     return {
         "id": room.id,
         "title": room.title,
         "host": room.host_name,
+        "hostPhone": room.host_phone,
         "topic": room.topic,
         "circle": room.circle,
         "status": room.status,
         "listeners": room.listeners,
-        "featured": True,
+        "scheduleLabel": room.schedule_label,
+        "featured": room.status == "live",
     }
 
 
@@ -483,6 +531,39 @@ def get_room_history(
         }
         for r in rooms
     ]
+@app.get("/rooms/search")
+def search_rooms(q: str = Query(default=""), db: Session = Depends(get_session)):
+    rooms = db.exec(
+        select(PrayerRoom)
+        .where(PrayerRoom.status != "ended")
+        .order_by(PrayerRoom.created_at.desc())
+    ).all()
+
+    needle = q.strip().lower()
+    if needle:
+        rooms = [
+            r
+            for r in rooms
+            if needle in r.title.lower()
+               or needle in r.host_name.lower()
+               or needle in r.circle.lower()
+               or needle in r.topic.lower()
+        ]
+
+    return [
+        {
+            "id": r.id,
+            "title": r.title,
+            "host": r.host_name,
+            "hostPhone": r.host_phone,
+            "topic": r.topic,
+            "circle": r.circle,
+            "status": r.status,
+            "listeners": r.listeners,
+            "scheduleLabel": r.schedule_label,
+        }
+        for r in rooms
+    ]
 
 @app.get("/rooms/{room_id}")
 def get_room_status(room_id: str, db: Session = Depends(get_session)):
@@ -533,6 +614,59 @@ def generate_livekit_token(room_id: str, body: AudioTokenBody):
         "token": token.to_jwt(),
         "url": livekit_url,
     }
+
+
+@app.post("/rooms/{room_id}/request-join")
+def request_to_join_room(
+        room_id: str, body: JoinRequestBody, db: Session = Depends(get_session)
+):
+    room = db.get(PrayerRoom, room_id)
+    if not room or room.status == "ended":
+        raise HTTPException(status_code=404, detail="Room not found or already ended")
+
+    db.add(
+        ActivityLog(
+            room_id=room.id,
+            room_title=room.title,
+            circle=room.circle,
+            actor_phone=body.requester_phone.strip(),
+            actor_name=body.requester_name.strip(),
+            action="requested_join",
+        )
+    )
+    db.commit()
+
+    host_user = db.exec(
+        select(User).where(User.phone_number == room.host_phone)
+    ).first()
+    if host_user and host_user.expo_push_token:
+        send_expo_push(
+            [host_user.expo_push_token],
+            title=f"🙏 Join Request: {room.title}",
+            body=f"{body.requester_name} applied to join your prayer room.",
+            data={
+                "type": "JOIN_REQUEST",
+                "roomId": room.id,
+                "title": room.title,
+                "host": room.host_name,
+                "hostPhone": room.host_phone,
+                "circle": room.circle,
+            },
+        )
+
+    return {"status": "requested", "room_id": room.id}
+
+
+@app.post("/rooms/{room_id}/go-live")
+def start_scheduled_room(room_id: str, db: Session = Depends(get_session)):
+    room = db.get(PrayerRoom, room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    room.status = "live"
+    room.listeners = max(room.listeners, 1)
+    db.add(room)
+    db.commit()
+    return {"id": room.id, "status": "live"}
 
 def send_sms_otp(phone_number: str, code: str) -> None:
     if not TERMII_API_KEY:
@@ -598,7 +732,47 @@ async def join_room_redirect(slug: str):
       </body>
     </html>
     """
+def send_expo_push(tokens: list[str], title: str, body: str, data: dict = {}):
+    valid_tokens = list(
+        {t for t in tokens if t and t.startswith("ExponentPushToken")}
+    )
+    if not valid_tokens:
+        return
+    messages = [
+        {
+            "to": token,
+            "sound": "default",
+            "title": title,
+            "body": body,
+            "data": data,
+            "channelId": "prayer-rooms",
+        }
+        for token in valid_tokens
+    ]
+    try:
+        httpx.post(
+            "https://exp.host",
+            json=messages,
+            headers={"Content-Type": "application/json"},
+            timeout=10.0
+        )
+    except Exception as e:
+        print(f"[PUSH ERROR] {e}")
 
+@app.post("/users/push-token")
+def save_push_token(
+        body: PushTokenBody,
+        authorization: Optional[str] = Header(default=None),
+        db: Session = Depends(get_session),
+):
+    phone = body.phone_number.strip().replace(" ", "")
+    user = db.exec(select(User).where(User.phone_number == phone)).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    user.expo_push_token = body.expo_push_token.strip()
+    db.add(user)
+    db.commit()
+    return {"status": "saved"}
 
 # --- Legal & Meta Compliance Pages ---
 @app.get("/privacy-policy", response_class=HTMLResponse)
