@@ -272,6 +272,9 @@ def check_auth_status(phone_number: str, db: Session = Depends(get_session)):
         return {
             "verified": True,
             "auth_token": user.auth_token if user else None,
+            "display_name": user.display_name if user else None,
+            "low_bandwidth": user.low_bandwidth if user else True,
+            "joined_circles": json.loads(user.joined_circles or "[]") if user else [],
         }
 
     return {"verified": False}
