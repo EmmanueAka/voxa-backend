@@ -487,7 +487,14 @@ def get_room_history(
     if circle:
         query = query.where(PrayerRoom.circle == circle)
     if phone:
-        query = query.where(PrayerRoom.host_phone == phone.strip())
+        clean_phone = phone.strip()
+        participated_ids = db.exec(
+            select(ActivityLog.room_id).where(ActivityLog.actor_phone == clean_phone)
+        ).all()
+        query = query.where(
+            (PrayerRoom.host_phone == clean_phone) | (PrayerRoom.id.in_(participated_ids))
+        )
+
     rooms = db.exec(query.order_by(PrayerRoom.created_at.desc()).limit(limit)).all()
     return [
         {
