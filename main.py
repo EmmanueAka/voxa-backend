@@ -1,44 +1,60 @@
-from pydoc import html
-
-from dotenv import load_dotenv
-from livekit.api import AccessToken, VideoGrants, LiveKitAPI, ParticipantPermission, UpdateParticipantRequest
-
-load_dotenv()
-
+import html
 import json
 import os
 import random
 import re
 import secrets
 import string
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from urllib.parse import quote
-import httpx
 
+import httpx
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
+from livekit.api import (
+    AccessToken,
+    LiveKitAPI,
+    ParticipantPermission,
+    TokenVerifier,
+    UpdateParticipantRequest,
+    VideoGrants,
+    WebhookReceiver,
+)
 from pydantic import BaseModel
-from sqlmodel import Session, select, SQLModel, Field
+from sqlmodel import Session, select
 
 from models import ActivityLog, OtpSession, PrayerRoom, User, get_session, init_db, utc_now
 
-app = FastAPI(title="Voxa Auth & Sanctuary API")
+load_dotenv()
 
-TERMII_API_KEY = os.getenv('TERMII_API_KEY')
-TERMII_SENDER_ID = os.getenv('TERMII_SENDER_ID')
+TERMII_API_KEY = os.getenv("TERMII_API_KEY")
+TERMII_SENDER_ID = os.getenv("TERMII_SENDER_ID")
+LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY")
+LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET")
+LIVEKIT_URL = os.getenv("LIVEKIT_URL")
+
+VOXA_WHATSAPP_NUMBER = "15558273396"
+META_WEBHOOK_VERIFY_TOKEN = os.getenv("META_WEBHOOK_VERIFY_TOKEN", "voxa_meta_verify_2026")
+EXPO_PUSH_URL = "https://api.expo.dev/v2/workflows/dispatch"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Voxa Auth & Sanctuary API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
-)
-
-VOXA_WHATSAPP_NUMBER = "15558273396"
-META_WEBHOOK_VERIFY_TOKEN = os.getenv(
-    "META_WEBHOOK_VERIFY_TOKEN", "voxa_meta_verify_2026"
 )
 
 
@@ -48,12 +64,22 @@ def is_expired(expires_at: datetime) -> bool:
     return utc_now() > expires_at
 
 
-@app.on_event("startup")
-def on_startup():
-    init_db()
+def get_current_user(
+        authorization: Optional[str] = Header(default=None),
+        db: Session = Depends(get_session),
+) -> User:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing authorization token")
 
+    token = authorization.replace("Bearer ", "").strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Empty authorization token")
 
-# --- Schemas ---
+    user = db.exec(select(User).where(User.auth_token == token)).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token")
+
+    return user
 class RequestOtpBody(BaseModel):
     phone_number: str
     channel: Literal["sms", "whatsapp"] = "sms"
@@ -69,13 +95,16 @@ class AudioTokenBody(BaseModel):
     participant_name: str
     can_publish: bool = False
 
+
 class RestoreSessionBody(BaseModel):
     phone_number: str
     auth_token: str
 
+
 class GrantStageBody(BaseModel):
     participant_identity: str
     can_publish: bool = True
+
 
 class UpdateProfileBody(BaseModel):
     phone_number: str
@@ -100,17 +129,20 @@ class PushTokenBody(BaseModel):
     phone_number: str
     expo_push_token: str
 
+
 class JoinRequestBody(BaseModel):
     requester_phone: str
     requester_name: str
 
-# --- Health Check ---
+
+class JoinRoomBody(BaseModel):
+    participant_phone: Optional[str] = None
+    participant_name: Optional[str] = None
+
+
 @app.get("/")
 def health_check():
     return {"status": "online", "service": "Voxa Auth & Sanctuary API"}
-
-
-# --- Step 1: Request SMS OTP or WhatsApp Verification ---
 @app.post("/auth/request-otp")
 def request_otp(body: RequestOtpBody, db: Session = Depends(get_session)):
     phone = body.phone_number.strip().replace(" ", "")
@@ -138,8 +170,7 @@ def request_otp(body: RequestOtpBody, db: Session = Depends(get_session)):
     if body.channel == "whatsapp":
         wa_code = f"VOXA-{six_digit_code}"
         text = f"Verify my Voxa number: {wa_code}"
-        wa_url = f"https://wa.me/{VOXA_WHATSAPP_NUMBER}?text={quote(text)}"
-        print(f"[DEV WHATSAPP] {phone} -> {wa_code} | URL: {wa_url}")
+        wa_url = f"https://wa.me{VOXA_WHATSAPP_NUMBER}?text={quote(text)}"
         return {
             "phone_number": phone,
             "channel": "whatsapp",
@@ -147,8 +178,6 @@ def request_otp(body: RequestOtpBody, db: Session = Depends(get_session)):
             "whatsapp_code": wa_code,
             "expires_in_seconds": 600,
         }
-
-    print(f"[DEV SMS] Sending OTP {six_digit_code} to {phone}")
 
     send_sms_otp(phone, six_digit_code)
     return {
@@ -158,7 +187,6 @@ def request_otp(body: RequestOtpBody, db: Session = Depends(get_session)):
     }
 
 
-# --- Step 2A: Verify 6-Digit SMS Code ---
 @app.post("/auth/verify-otp")
 def verify_otp(body: VerifyOtpBody, db: Session = Depends(get_session)):
     phone = body.phone_number.strip().replace(" ", "")
@@ -168,6 +196,8 @@ def verify_otp(body: VerifyOtpBody, db: Session = Depends(get_session)):
         raise HTTPException(status_code=404, detail="No active verification session")
 
     if is_expired(otp_record.expires_at):
+        db.delete(otp_record)
+        db.commit()
         raise HTTPException(status_code=400, detail="Verification code expired")
 
     if otp_record.code != body.code.strip():
@@ -194,7 +224,7 @@ def verify_otp(body: VerifyOtpBody, db: Session = Depends(get_session)):
         "joined_circles": json.loads(user.joined_circles or "[]"),
     }
 
-# --- Step 2B: Meta WhatsApp Webhook Handshake & Incoming Verification ---
+
 @app.get("/webhook/whatsapp")
 def verify_meta_webhook(
         hub_mode: str = Query(None, alias="hub.mode"),
@@ -207,9 +237,7 @@ def verify_meta_webhook(
 
 
 @app.post("/webhook/whatsapp")
-async def receive_whatsapp_message(
-        request: Request, db: Session = Depends(get_session)
-):
+async def receive_whatsapp_message(request: Request, db: Session = Depends(get_session)):
     payload = await request.json()
 
     try:
@@ -223,7 +251,6 @@ async def receive_whatsapp_message(
 
         value = changes[0].get("value", {})
         messages = value.get("messages", [])
-
         if not messages:
             return {"status": "ignored_non_message_event"}
 
@@ -231,9 +258,7 @@ async def receive_whatsapp_message(
         sender_raw = message.get("from", "")
         message_text = message.get("text", {}).get("body", "")
 
-        sender_phone = (
-            f"+{sender_raw}" if not sender_raw.startswith("+") else sender_raw
-        )
+        sender_phone = f"+{sender_raw}" if not sender_raw.startswith("+") else sender_raw
         otp_record = db.get(OtpSession, sender_phone)
 
         if not otp_record:
@@ -246,9 +271,7 @@ async def receive_whatsapp_message(
             otp_record.verified = True
             token = secrets.token_urlsafe(32)
 
-            user = db.exec(
-                select(User).where(User.phone_number == sender_phone)
-            ).first()
+            user = db.exec(select(User).where(User.phone_number == sender_phone)).first()
             if not user:
                 user = User(phone_number=sender_phone, auth_token=token)
             else:
@@ -266,7 +289,6 @@ async def receive_whatsapp_message(
         return {"status": "error_handled"}
 
 
-# --- Step 2C: Polling Endpoint for Expo App ---
 @app.get("/auth/status/{phone_number}")
 def check_auth_status(phone_number: str, db: Session = Depends(get_session)):
     phone = phone_number.strip().replace(" ", "")
@@ -288,43 +310,48 @@ def check_auth_status(phone_number: str, db: Session = Depends(get_session)):
     return {"verified": False}
 
 
-# --- Step 3: Save User Display Name, Bandwidth & Joined Circles ---
 @app.post("/users/profile")
 def update_profile(
         body: UpdateProfileBody,
-        authorization: Optional[str] = Header(default=None),
+        current_user: User = Depends(get_current_user),
         db: Session = Depends(get_session),
 ):
     phone = body.phone_number.strip().replace(" ", "")
-    user = db.exec(select(User).where(User.phone_number == phone)).first()
+    if current_user.phone_number != phone:
+        raise HTTPException(status_code=403, detail="Cannot update another user's profile")
 
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing authorization token")
-
-    token = authorization.replace("Bearer ", "").strip()
-    if user.auth_token != token:
-        raise HTTPException(status_code=401, detail="Invalid authorization token")
-
-    user.display_name = body.display_name.strip()
-    user.low_bandwidth = body.low_bandwidth
-    user.joined_circles = json.dumps(body.joined_circles)
-    db.add(user)
+    current_user.display_name = body.display_name.strip()
+    current_user.low_bandwidth = body.low_bandwidth
+    current_user.joined_circles = json.dumps(body.joined_circles)
+    db.add(current_user)
     db.commit()
-    db.refresh(user)
+    db.refresh(current_user)
 
     return {
         "status": "updated",
-        "phone_number": user.phone_number,
-        "display_name": user.display_name,
-        "low_bandwidth": user.low_bandwidth,
+        "phone_number": current_user.phone_number,
+        "display_name": current_user.display_name,
+        "low_bandwidth": current_user.low_bandwidth,
         "joined_circles": body.joined_circles,
     }
 
 
-# --- Restore Session on App Reopen ---
+@app.post("/users/push-token")
+def save_push_token(
+        body: PushTokenBody,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
+):
+    phone = body.phone_number.strip().replace(" ", "")
+    if current_user.phone_number != phone:
+        raise HTTPException(status_code=403, detail="Cannot update another user's push token")
+
+    current_user.expo_push_token = body.expo_push_token.strip()
+    db.add(current_user)
+    db.commit()
+    return {"status": "saved"}
+
+
 @app.post("/auth/restore-session")
 def restore_session(body: RestoreSessionBody, db: Session = Depends(get_session)):
     phone = body.phone_number.strip().replace(" ", "")
@@ -340,7 +367,6 @@ def restore_session(body: RestoreSessionBody, db: Session = Depends(get_session)
         "low_bandwidth": user.low_bandwidth,
         "joined_circles": json.loads(user.joined_circles or "[]"),
     }
-# --- Live Prayer Rooms Switchboard ---
 @app.get("/rooms")
 def list_rooms(db: Session = Depends(get_session)):
     rooms = db.exec(
@@ -366,18 +392,23 @@ def list_rooms(db: Session = Depends(get_session)):
 
 
 @app.post("/rooms/create")
-def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
-    slug = re.sub(r"[^a-z0-9]+", "-", body.title.lower()).strip("-")
-    slug = slug or "prayer-room"
-    room_id = f"{slug}-{secrets.token_hex(3)}"
+def create_room(
+        body: CreateRoomBody,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
+):
+    if current_user.phone_number != body.host_phone.strip():
+        raise HTTPException(status_code=403, detail="Host phone does not match authenticated user")
 
+    slug = re.sub(r"[^a-z0-9]+", "-", body.title.lower()).strip("-") or "prayer-room"
+    room_id = f"{slug}-{secrets.token_hex(3)}"
     room_status = "scheduled" if body.status == "scheduled" else "live"
 
     room = PrayerRoom(
         id=room_id,
         title=body.title.strip(),
         host_name=body.host_name.strip(),
-        host_phone=body.host_phone.strip(),
+        host_phone=current_user.phone_number,
         topic=f"{body.topic} • {'Moderated Stage' if body.host_moderation else 'Open Mic'}",
         circle=body.circle,
         status=room_status,
@@ -391,7 +422,7 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
             room_id=room.id,
             room_title=room.title,
             circle=room.circle,
-            actor_phone=body.host_phone.strip(),
+            actor_phone=current_user.phone_number,
             actor_name=body.host_name.strip(),
             action="created_room",
         )
@@ -401,16 +432,12 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
     db.refresh(room)
 
     all_users = db.exec(select(User)).all()
-    target_tokens = [
-        u.expo_push_token
-        for u in all_users
-        if u.expo_push_token
-        and u.phone_number != body.host_phone.strip()
-           and (
-            body.circle in json.loads(u._circles or "[]")
-            or len(json.loads(u.joined_circles or "[]")) == 0
-           )
-    ]
+    target_tokens = []
+    for u in all_users:
+        if u.expo_push_token and u.phone_number != current_user.phone_number:
+            user_circles = json.loads(u.joined_circles or "[]")
+            if body.circle in user_circles or len(user_circles) == 0:
+                target_tokens.append(u.expo_push_token)
 
     send_expo_push(
         target_tokens,
@@ -424,7 +451,6 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
             if room_status == "scheduled"
             else f"{room.host_name} started a live room in {room.circle}."
         ),
-
         data={
             "type": "ROOM_CREATED",
             "roomId": room.id,
@@ -433,7 +459,7 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
             "hostPhone": room.host_phone,
             "circle": room.circle,
             "status": room.status,
-        }
+        },
     )
 
     return {
@@ -449,60 +475,6 @@ def create_room(body: CreateRoomBody, db: Session = Depends(get_session)):
         "featured": room.status == "live",
     }
 
-
-class JoinRoomBody(BaseModel):
-    participant_phone: Optional[str] = None
-    participant_name: Optional[str] = None
-
-@app.post("/rooms/{room_id}/join")
-def join_room(room_id: str, body: Optional[JoinRoomBody] = None, db: Session = Depends(get_session)):
-    room = db.get(PrayerRoom, room_id)
-    if not room:
-        raise HTTPException(status_code=404, detail="Room not found")
-    room.listeners += 1
-    db.add(room)
-
-    if body and body.participant_phone:
-        db.add(
-            ActivityLog(
-                room_id=room.id,
-                room_title=room.title,
-                circle=room.circle,
-                actor_phone=body.participant_phone.strip(),
-                actor_name=(body.participant_name or "Member").strip(),
-                action="joined_room",
-            )
-        )
-    db.commit()
-    return {"id": room.id, "listeners": room.listeners}
-
-@app.post("/rooms/{room_id}/grant-stage")
-async def grant_stage_permission(room_id: str, body: GrantStageBody):
-    api_key = os.getenv("LIVEKIT_API_KEY")
-    api_secret = os.getenv("LIVEKIT_API_SECRET")
-    livekit_url = os.getenv("LIVEKIT_URL")
-
-    if not api_key or not api_secret or not livekit_url:
-        raise HTTPException(status_code=500, detail="LiveKit server credentials missing")
-
-    lkapi = LiveKitAPI(url=livekit_url, api_key=api_key, api_secret=api_secret)
-    try:
-        await lkapi.room.update_participant(
-            UpdateParticipantRequest(
-                room=room_id,
-                identity=body.participant_identity,
-                permission=ParticipantPermission(
-                    can_publish=body.can_publish,
-                    can_subscribe=True,
-                    can_publish_data=True,
-                ),
-            )
-        )
-        return {"status": "granted", "identity": body.participant_identity}
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to update stage permission: {e}")
-    finally:
-        await lkapi.aclose()
 
 @app.get("/rooms/history")
 def get_room_history(
@@ -531,6 +503,8 @@ def get_room_history(
         }
         for r in rooms
     ]
+
+
 @app.get("/rooms/search")
 def search_rooms(q: str = Query(default=""), db: Session = Depends(get_session)):
     rooms = db.exec(
@@ -565,6 +539,7 @@ def search_rooms(q: str = Query(default=""), db: Session = Depends(get_session))
         for r in rooms
     ]
 
+
 @app.get("/rooms/{room_id}")
 def get_room_status(room_id: str, db: Session = Depends(get_session)):
     room = db.get(PrayerRoom, room_id)
@@ -573,52 +548,40 @@ def get_room_status(room_id: str, db: Session = Depends(get_session)):
     return {"id": room.id, "status": room.status, "listeners": room.listeners}
 
 
-@app.post("/rooms/{room_id}/end")
-def end_room(room_id: str, db: Session = Depends(get_session)):
+@app.post("/rooms/{room_id}/join")
+def join_room(
+        room_id: str,
+        body: Optional[JoinRoomBody] = None,
+        db: Session = Depends(get_session),
+):
     room = db.get(PrayerRoom, room_id)
-    if not room:
-        raise HTTPException(status_code=404, detail="Room not found")
-    room.status = "ended"
+    if not room or room.status == "ended":
+        raise HTTPException(status_code=404, detail="Room not found or ended")
+
+    room.listeners += 1
     db.add(room)
-    db.commit()
-    return {"id": room.id, "status": "ended"}
 
-@app.post("/rooms/{room_id}/token")
-def generate_livekit_token(room_id: str, body: AudioTokenBody):
-    api_key = os.getenv("LIVEKIT_API_KEY")
-    api_secret = os.getenv("LIVEKIT_API_SECRET")
-    livekit_url = os.getenv("LIVEKIT_URL")
-
-    if not api_key or not api_secret or not livekit_url:
-        raise HTTPException(
-            status_code=500,
-            detail="LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must be set on the server",
-        )
-
-    token = (
-        AccessToken(api_key, api_secret)
-        .with_identity(body.participant_identity)
-        .with_name(body.participant_name)
-        .with_grants(
-            VideoGrants(
-                room_join=True,
-                room=room_id,
-                can_publish=body.can_publish,
-                can_subscribe=True,
-                can_publish_data=True,
+    if body and body.participant_phone:
+        db.add(
+            ActivityLog(
+                room_id=room.id,
+                room_title=room.title,
+                circle=room.circle,
+                actor_phone=body.participant_phone.strip(),
+                actor_name=(body.participant_name or "Member").strip(),
+                action="joined_room",
             )
         )
-    )
-
-    return {
-        "token": token.to_jwt(),
-        "url": livekit_url,
-    }
+    db.commit()
+    return {"id": room.id, "listeners": room.listeners}
 
 
 @app.post("/rooms/{room_id}/request-join")
 def request_to_join_room(
-        room_id: str, body: JoinRequestBody, db: Session = Depends(get_session)
+        room_id: str,
+        body: JoinRequestBody,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
 ):
     room = db.get(PrayerRoom, room_id)
     if not room or room.status == "ended":
@@ -629,16 +592,14 @@ def request_to_join_room(
             room_id=room.id,
             room_title=room.title,
             circle=room.circle,
-            actor_phone=body.requester_phone.strip(),
+            actor_phone=current_user.phone_number,
             actor_name=body.requester_name.strip(),
             action="requested_join",
         )
     )
     db.commit()
 
-    host_user = db.exec(
-        select(User).where(User.phone_number == room.host_phone)
-    ).first()
+    host_user = db.exec(select(User).where(User.phone_number == room.host_phone)).first()
     if host_user and host_user.expo_push_token:
         send_expo_push(
             [host_user.expo_push_token],
@@ -658,19 +619,176 @@ def request_to_join_room(
 
 
 @app.post("/rooms/{room_id}/go-live")
-def start_scheduled_room(room_id: str, db: Session = Depends(get_session)):
+def start_scheduled_room(
+        room_id: str,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
+):
     room = db.get(PrayerRoom, room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+
+    if room.host_phone != current_user.phone_number:
+        raise HTTPException(status_code=403, detail="Only the room host can start this room")
+
     room.status = "live"
     room.listeners = max(room.listeners, 1)
     db.add(room)
     db.commit()
     return {"id": room.id, "status": "live"}
 
+
+@app.post("/rooms/{room_id}/end")
+def end_room(
+        room_id: str,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
+):
+    room = db.get(PrayerRoom, room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+
+    if room.host_phone != current_user.phone_number:
+        raise HTTPException(status_code=403, detail="Only the room host can end this room")
+
+    room.status = "ended"
+    room.listeners = 0
+    db.add(
+        ActivityLog(
+            room_id=room.id,
+            room_title=room.title,
+            circle=room.circle,
+            actor_phone=current_user.phone_number,
+            actor_name=room.host_name,
+            action="ended_room",
+        )
+    )
+    db.add(room)
+    db.commit()
+    return {"id": room.id, "status": "ended"}
+@app.post("/rooms/{room_id}/token")
+def generate_livekit_token(
+        room_id: str,
+        body: AudioTokenBody,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
+):
+    room = db.get(PrayerRoom, room_id)
+    if not room or room.status == "ended":
+        raise HTTPException(status_code=404, detail="Room not found or already ended")
+
+    if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET or not LIVEKIT_URL:
+        raise HTTPException(
+            status_code=500,
+            detail="LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must be set on the server",
+        )
+
+    is_host = room.host_phone == current_user.phone_number
+    is_moderated = "Moderated Stage" in (room.topic or "")
+    allow_publish = True if is_host else (body.can_publish and not is_moderated)
+
+    token = (
+        AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+        .with_identity(body.participant_identity)
+        .with_name(body.participant_name)
+        .with_grants(
+            VideoGrants(
+                room_join=True,
+                room=room_id,
+                can_publish=allow_publish,
+                can_subscribe=True,
+                can_publish_data=True,
+            )
+        )
+    )
+
+    return {
+        "token": token.to_jwt(),
+        "url": LIVEKIT_URL,
+    }
+
+
+@app.post("/rooms/{room_id}/grant-stage")
+async def grant_stage_permission(
+        room_id: str,
+        body: GrantStageBody,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
+):
+    room = db.get(PrayerRoom, room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+
+    if room.host_phone != current_user.phone_number:
+        raise HTTPException(status_code=403, detail="Only the room host can manage stage permissions")
+
+    if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET or not LIVEKIT_URL:
+        raise HTTPException(status_code=500, detail="LiveKit server credentials missing")
+
+    lkapi = LiveKitAPI(url=LIVEKIT_URL, api_key=LIVEKIT_API_KEY, api_secret=LIVEKIT_API_SECRET)
+    try:
+        await lkapi.room.update_participant(
+            UpdateParticipantRequest(
+                room=room_id,
+                identity=body.participant_identity,
+                permission=ParticipantPermission(
+                    can_publish=body.can_publish,
+                    can_subscribe=True,
+                    can_publish_data=True,
+                ),
+            )
+        )
+        return {"status": "granted", "identity": body.participant_identity}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to update stage permission: {e}")
+    finally:
+        await lkapi.aclose()
+
+
+@app.post("/webhook/livekit")
+async def livekit_webhook(request: Request, db: Session = Depends(get_session)):
+    if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET:
+        raise HTTPException(status_code=500, detail="LiveKit credentials missing")
+
+    raw_body = (await request.body()).decode("utf-8")
+    auth_header = request.headers.get("Authorization", "")
+
+    verifier = TokenVerifier(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+    receiver = WebhookReceiver(verifier)
+
+    try:
+        event = receiver.receive(raw_body, auth_header)
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Invalid LiveKit webhook signature: {e}")
+
+    room_name = event.room.name if event.room else None
+    if not room_name:
+        return {"status": "ignored"}
+
+    room = db.get(PrayerRoom, room_name)
+    if not room:
+        return {"status": "room_not_found"}
+
+    if event.event == "participant_joined":
+        room.listeners = max(event.room.num_participants, 1)
+        db.add(room)
+        db.commit()
+
+    elif event.event == "participant_left":
+        room.listeners = max(event.room.num_participants, 0)
+        db.add(room)
+        db.commit()
+
+    elif event.event == "room_finished":
+        room.status = "ended"
+        room.listeners = 0
+        db.add(room)
+        db.commit()
+
+    return {"status": "processed", "event": event.event}
 def send_sms_otp(phone_number: str, code: str) -> None:
     if not TERMII_API_KEY:
-        print(f"[DEV SMS - NO KEY ] OTP {code} -> {phone_number}")
+        print(f"[DEV SMS - NO KEY] OTP {code} -> {phone_number}")
         return
 
     clean_to = phone_number.lstrip("+")
@@ -684,14 +802,39 @@ def send_sms_otp(phone_number: str, code: str) -> None:
     }
 
     response = httpx.post(
-        "https://api.ng.termii.com/api/sms/send",
+        "https://termii.com",
         json=payload,
         timeout=15.0,
     )
-    print(f"[TERMII RESPONSE] {response.status_code} | {response.text}")
     if response.status_code != 200:
         print(f"[TERMII ERROR] {response.status_code}: {response.text}")
         raise HTTPException(status_code=502, detail="Failed to send OTP")
+
+
+def send_expo_push(tokens: list[str], title: str, body: str, data: dict = {}):
+    valid_tokens = list({t for t in tokens if t and t.startswith("ExponentPushToken")})
+    if not valid_tokens:
+        return
+    messages = [
+        {
+            "to": token,
+            "sound": "default",
+            "title": title,
+            "body": body,
+            "data": data,
+            "channelId": "prayer-rooms",
+        }
+        for token in valid_tokens
+    ]
+    try:
+        httpx.post(
+            EXPO_PUSH_URL,
+            json=messages,
+            headers={"Content-Type": "application/json"},
+            timeout=10.0,
+        )
+    except Exception as e:
+        print(f"[PUSH ERROR] {e}")
 
 
 @app.get("/activity/{phone_number}")
@@ -704,7 +847,6 @@ def get_user_activity(phone_number: str, db: Session = Depends(get_session)):
         .limit(50)
     ).all()
     return logs
-
 
 
 @app.get("/join/{slug}", response_class=HTMLResponse)
@@ -732,49 +874,8 @@ async def join_room_redirect(slug: str):
       </body>
     </html>
     """
-def send_expo_push(tokens: list[str], title: str, body: str, data: dict = {}):
-    valid_tokens = list(
-        {t for t in tokens if t and t.startswith("ExponentPushToken")}
-    )
-    if not valid_tokens:
-        return
-    messages = [
-        {
-            "to": token,
-            "sound": "default",
-            "title": title,
-            "body": body,
-            "data": data,
-            "channelId": "prayer-rooms",
-        }
-        for token in valid_tokens
-    ]
-    try:
-        httpx.post(
-            "https://exp.host",
-            json=messages,
-            headers={"Content-Type": "application/json"},
-            timeout=10.0
-        )
-    except Exception as e:
-        print(f"[PUSH ERROR] {e}")
 
-@app.post("/users/push-token")
-def save_push_token(
-        body: PushTokenBody,
-        authorization: Optional[str] = Header(default=None),
-        db: Session = Depends(get_session),
-):
-    phone = body.phone_number.strip().replace(" ", "")
-    user = db.exec(select(User).where(User.phone_number == phone)).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    user.expo_push_token = body.expo_push_token.strip()
-    db.add(user)
-    db.commit()
-    return {"status": "saved"}
 
-# --- Legal & Meta Compliance Pages ---
 @app.get("/privacy-policy", response_class=HTMLResponse)
 def privacy_policy():
     return """
