@@ -434,7 +434,8 @@ def create_room(
     all_users = db.exec(select(User)).all()
     target_tokens = []
     for u in all_users:
-        if u.expo_push_token and u.phone_number != current_user.phone_number:
+        push_token = getattr(u, "expo_push_token", None)
+        if push_token and u.phone_number != current_user.phone_number:
             user_circles = json.loads(u.joined_circles or "[]")
             if body.circle in user_circles or len(user_circles) == 0:
                 target_tokens.append(u.expo_push_token)
@@ -607,6 +608,7 @@ def request_to_join_room(
     db.commit()
 
     host_user = db.exec(select(User).where(User.phone_number == room.host_phone)).first()
+    host_push_token = getattr(host_user, "expo_push_token", None) if host_user else None
     if host_user and host_user.expo_push_token:
         send_expo_push(
             [host_user.expo_push_token],
