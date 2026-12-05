@@ -811,7 +811,7 @@ def send_sms_otp(phone_number: str, code: str) -> None:
     }
 
     response = httpx.post(
-        "https://termii.com",
+        "https://v4.api.termii.com/",
         json=payload,
         timeout=15.0,
     )

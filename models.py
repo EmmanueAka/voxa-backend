@@ -72,6 +72,7 @@ def init_db():
     statements = [
         f'ALTER TABLE "user" ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}',
         'ALTER TABLE "user" ADD COLUMN joined_circles TEXT DEFAULT \'[]\'',
+        'ALTER TABLE "user" ADD COLUMN expo_push_token TEXT',
         f"ALTER TABLE prayerroom ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}",
         "ALTER TABLE prayerroom ADD COLUMN schedule_label TEXT",
         "ALTER TABLE prayerroom ADD COLUMN ended_at TIMESTAMP",
