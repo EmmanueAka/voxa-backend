@@ -39,7 +39,7 @@ LIVEKIT_URL = os.getenv("LIVEKIT_URL")
 
 VOXA_WHATSAPP_NUMBER = "15558273396"
 META_WEBHOOK_VERIFY_TOKEN = os.getenv("META_WEBHOOK_VERIFY_TOKEN", "voxa_meta_verify_2026")
-EXPO_PUSH_URL = "https://api.expo.dev/v2/workflows/dispatch"
+EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 
 @asynccontextmanager
@@ -348,6 +348,7 @@ def save_push_token(
 
     current_user.expo_push_token = body.expo_push_token.strip()
     db.add(current_user)
+    print("[SAVE PUSH TOKEN]", current_user.phone_number, body.expo_push_token)
     db.commit()
     return {"status": "saved"}
 
@@ -439,6 +440,10 @@ def create_room(
             user_circles = json.loads(u.joined_circles or "[]")
             if body.circle in user_circles or len(user_circles) == 0:
                 target_tokens.append(u.expo_push_token)
+
+                print("[ROOM CREATED]")
+                print("Users:", len(all_users))
+                print("Target Tokens:", target_tokens)
 
     send_expo_push(
         target_tokens,
@@ -821,7 +826,7 @@ def send_sms_otp(phone_number: str, code: str) -> None:
 
 
 def send_expo_push(tokens: list[str], title: str, body: str, data: dict = {}):
-    valid_tokens = list({t for t in tokens if t and t.startswith("ExponentPushToken")})
+    valid_tokens = [t for t in tokens if t]
     if not valid_tokens:
         return
     messages = [
@@ -836,12 +841,16 @@ def send_expo_push(tokens: list[str], title: str, body: str, data: dict = {}):
         for token in valid_tokens
     ]
     try:
-        httpx.post(
+        response = httpx.post(
             EXPO_PUSH_URL,
             json=messages,
             headers={"Content-Type": "application/json"},
             timeout=10.0,
         )
+
+        print("[EXPO STATUS]", response.status_code)
+        print("[EXPO RESPONSE]", response.text)
+
     except Exception as e:
         print(f"[PUSH ERROR] {e}")
 
