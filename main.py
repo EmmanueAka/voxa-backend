@@ -342,10 +342,6 @@ def save_push_token(
         current_user: User = Depends(get_current_user),
         db: Session = Depends(get_session),
 ):
-    phone = body.phone_number.strip().replace(" ", "")
-    if current_user.phone_number != phone:
-        raise HTTPException(status_code=403, detail="Cannot update another user's push token")
-
     current_user.expo_push_token = body.expo_push_token.strip()
     db.add(current_user)
     print("[SAVE PUSH TOKEN]", current_user.phone_number, body.expo_push_token)
