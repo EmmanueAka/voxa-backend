@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from urllib.parse import quote
 import boto3
-from boto3.crt import get_crt_s3_client
+from botocore.config import Config
 from fastapi import File, UploadFile
 import httpx
 from dotenv import load_dotenv
@@ -349,6 +349,27 @@ def update_profile(
         "joined_circles": body.joined_circles,
     }
 
+def get_s3_client():
+    access_key = (os.getenv("AWS_ACCESS_KEY_ID") or "").strip()
+    secret_key = (os.getenv("AWS_SECRET_ACCESS_KEY") or "").strip()
+    endpoint = (os.getenv("AWS_ENDPOINT_URL_S3") or "").strip().rstrip("/")
+    region = (os.getenv("AWS_REGION") or "us-east-2").strip()
+
+    if not access_key or not secret_key:
+        raise HTTPException(
+            status_code=500,
+            detail="AWS Access Key and Secret Key are required.",
+        )
+
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint or None,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name=region,
+        config=Config(s3={"addressing_style": "path"}),
+    )
+
 @app.post("/users/avatar")
 async def upload_avatar(
         file: UploadFile = File(...),
@@ -368,7 +389,7 @@ async def upload_avatar(
     safe_phone = re.sub(r"[^0-9]", "", current_user.phone_number)
     object_key = f"avatars/{safe_phone}"
 
-    s3 = get_crt_s3_client()
+    s3 = get_s3_client()
 
     try:
         s3.put_object(
