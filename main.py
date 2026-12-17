@@ -226,6 +226,7 @@ def verify_otp(body: VerifyOtpBody, db: Session = Depends(get_session)):
     db.add(otp_record)
     db.add(user)
     db.commit()
+    db.refresh(user)
 
     return {
         "verified": True,
