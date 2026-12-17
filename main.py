@@ -366,7 +366,7 @@ async def upload_avatar(
     )
 
     safe_phone = re.sub(r"[^0-9]", "", current_user.phone_number)
-    object_key = f"avatars/{safe_phone}
+    object_key = f"avatars/{safe_phone}"
 
     s3 = get_crt_s3_client()
 
