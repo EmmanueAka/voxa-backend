@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from urllib.parse import quote
 import boto3
+from boto3.crt import get_crt_s3_client
 from fastapi import File, UploadFile
 import httpx
 from dotenv import load_dotenv
@@ -358,14 +359,19 @@ async def upload_avatar(
     if not contents:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-    content_type = file.content_type if (file.content_type and file.content_type.startswith("image/")) else "image/jpeg"
-    raw_name = file.filename or "avatar.jpg"
-    ext = raw_name.split(".")[-1].lower() if "." in raw_name else "jpg"
+    content_type = (
+        file.content_type
+        if (file.content_type and file.content_type.startswith("image/"))
+        else "image/jpeg"
+    )
+
     safe_phone = re.sub(r"[^0-9]", "", current_user.phone_number)
-    object_key = f"avatars/{safe_phone}-{secrets.token_hex(4)}.{ext}"
+    object_key = f"avatars/{safe_phone}
+
+    s3 = get_crt_s3_client()
 
     try:
-        s3_client.put_object(
+        s3.put_object(
             Bucket=AVATAR_BUCKET,
             Key=object_key,
             Body=contents,
@@ -375,7 +381,9 @@ async def upload_avatar(
         print(f"[S3 UPLOAD ERROR] {e}")
         raise HTTPException(status_code=502, detail=f"Storage upload failed: {e}")
 
-    public_url = f"{S3_ENDPOINT}/{AVATAR_BUCKET}/{object_key}"
+    version = int(utc_now().timestamp())
+    public_url = f"{S3_ENDPOINT}/{AVATAR_BUCKET}/{object_key}?v={version}"
+
     current_user.avatar_url = public_url
     db.add(current_user)
     db.commit()
