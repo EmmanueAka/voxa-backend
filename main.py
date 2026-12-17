@@ -348,28 +348,31 @@ def update_profile(
     }
 
 @app.post("/users/avatar")
-async def update_avatar(
+async def upload_avatar(
         file: UploadFile = File(...),
         current_user: User = Depends(get_current_user),
         db: Session = Depends(get_session),
 ):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Only image files are supported")
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-    contents = await file.read90
-    ext = (file.filename or "avatar.jpg").split(".")[-1].lower()
-    safe_phone = re.sub(r"[^a-zA-Z0-9]", " ", current_user.phone_number)
+    content_type = file.content_type if (file.content_type and file.content_type.startswith("image/")) else "image/jpeg"
+    raw_name = file.filename or "avatar.jpg"
+    ext = raw_name.split(".")[-1].lower() if "." in raw_name else "jpg"
+    safe_phone = re.sub(r"[^0-9]", "", current_user.phone_number)
     object_key = f"avatars/{safe_phone}-{secrets.token_hex(4)}.{ext}"
 
     try:
         s3_client.put_object(
             Bucket=AVATAR_BUCKET,
-            key=object_key,
+            Key=object_key,
             Body=contents,
-            ContentType=file.content_type,
+            ContentType=content_type,
         )
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Storage upload failed:(e)")
+        print(f"[S3 UPLOAD ERROR] {e}")
+        raise HTTPException(status_code=502, detail=f"Storage upload failed: {e}")
 
     public_url = f"{S3_ENDPOINT}/{AVATAR_BUCKET}/{object_key}"
     current_user.avatar_url = public_url
@@ -378,6 +381,7 @@ async def update_avatar(
     db.refresh(current_user)
 
     return {"avatar_url": public_url}
+
 
 @app.post("/users/push-token")
 def save_push_token(
