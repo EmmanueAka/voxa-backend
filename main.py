@@ -317,6 +317,7 @@ def check_auth_status(phone_number: str, db: Session = Depends(get_session)):
             "verified": True,
             "auth_token": user.auth_token if user else None,
             "display_name": user.display_name if user else None,
+            "avatar_url": user.avatar_url if user else None,
             "low_bandwidth": user.low_bandwidth if user else True,
             "joined_circles": json.loads(user.joined_circles or "[]") if user else [],
         }
@@ -438,6 +439,7 @@ def restore_session(body: RestoreSessionBody, db: Session = Depends(get_session)
         "authenticated": True,
         "phone_number": user.phone_number,
         "display_name": user.display_name,
+        "avatar_url": user.avatar_url,
         "low_bandwidth": user.low_bandwidth,
         "joined_circles": json.loads(user.joined_circles or "[]"),
     }
