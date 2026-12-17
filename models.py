@@ -36,6 +36,7 @@ class User(SQLModel, table=True):
     phone_number: str = Field(unique=True, index=True)
     auth_token: Optional[str] = None
     display_name: Optional[str] = None
+    avatar_url: Optional[str] = None
     low_bandwidth: bool = Field(default=True)
     joined_circles: str = Field(default="[]")
     expo_push_token: Optional[str] = None
@@ -73,6 +74,7 @@ def init_db():
         f'ALTER TABLE "user" ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}',
         'ALTER TABLE "user" ADD COLUMN joined_circles TEXT DEFAULT \'[]\'',
         'ALTER TABLE "user" ADD COLUMN expo_push_token TEXT',
+        'ALTER TABLE "user" ADD COLUMN avatar_url TEXT',
         f"ALTER TABLE prayerroom ADD COLUMN low_bandwidth BOOLEAN DEFAULT {bool_true}",
         "ALTER TABLE prayerroom ADD COLUMN schedule_label TEXT",
         "ALTER TABLE prayerroom ADD COLUMN ended_at TIMESTAMP",

@@ -9,7 +9,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from urllib.parse import quote
-
+import boto3
+from fastapi import File, UploadFile
 import httpx
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -41,6 +42,16 @@ VOXA_WHATSAPP_NUMBER = "15558273396"
 META_WEBHOOK_VERIFY_TOKEN = os.getenv("META_WEBHOOK_VERIFY_TOKEN", "voxa_meta_verify_2026")
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
+S3_ENDPOINT = os.getenv("AWS_ENDPOINT_URL_S3", "").rstrip("/")
+AVATAR_BUCKET = os.getenv("NEON_AVATAR_BUCKET", "voxa-profiles")
+
+s3_client = boto3.client(
+    "s3",
+    endpoint_url=S3_ENDPOINT or None,
+    aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+    aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+    region_name=os.getenv("AWS_REGION_NAME", "us-east-2"),
+)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -220,6 +231,7 @@ def verify_otp(body: VerifyOtpBody, db: Session = Depends(get_session)):
         "verified": True,
         "auth_token": token,
         "display_name": user.display_name,
+        "avatar_url": user.avatar_url,
         "low_bandwidth": user.low_bandwidth,
         "joined_circles": json.loads(user.joined_circles or "[]"),
     }
@@ -335,6 +347,37 @@ def update_profile(
         "joined_circles": body.joined_circles,
     }
 
+@app.post("/users/avatar")
+async def update_avatar(
+        file: UploadFile = File(...),
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_session),
+):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Only image files are supported")
+
+    contents = await file.read90
+    ext = (file.filename or "avatar.jpg").split(".")[-1].lower()
+    safe_phone = re.sub(r"[^a-zA-Z0-9]", " ", current_user.phone_number)
+    object_key = f"avatars/{safe_phone}-{secrets.token_hex(4)}.{ext}"
+
+    try:
+        s3_client.put_object(
+            Bucket=AVATAR_BUCKET,
+            key=object_key,
+            Body=contents,
+            ContentType=file.content_type,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Storage upload failed:(e)")
+
+    public_url = f"{S3_ENDPOINT}/{AVATAR_BUCKET}/{object_key}"
+    current_user.avatar_url = public_url
+    db.add(current_user)
+    db.commit()
+    db.refresh(current_user)
+
+    return {"avatar_url": public_url}
 
 @app.post("/users/push-token")
 def save_push_token(
@@ -701,6 +744,7 @@ def generate_livekit_token(
         AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
         .with_identity(body.participant_identity)
         .with_name(body.participant_name)
+        .with_metadata(json.dumps({"avatar_url": current_user.avatar_url or ""}))
         .with_grants(
             VideoGrants(
                 room_join=True,
